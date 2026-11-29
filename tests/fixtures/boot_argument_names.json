@@ -158,5 +158,7 @@
   "-wex-tgl-sink-rate": [],
   "-wex-tgl-edp-adopt": [],
   "-wex-tgl-fb-open": [],
-  "-wex-tgl-edp-force": []
+  "-wex-tgl-edp-force": [],
+  "-wex-ws-yuv": [],
+  "-wex-ws-gva": []
 }
