@@ -160,5 +160,6 @@
   "-wex-tgl-fb-open": [],
   "-wex-tgl-edp-force": [],
   "-wex-ws-yuv": [],
-  "-wex-ws-gva": []
+  "-wex-ws-gva": [],
+  "-wex-tgl-completion-cache": []
 }
