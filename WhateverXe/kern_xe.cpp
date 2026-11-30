@@ -12747,9 +12747,11 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 			// notification selection, packet lengths and the preceding CS stall.
 			const bool tahoeTrialScope=!adlnDetected && checkKernelArgument("-disablegfxfirmware") &&
 				(XELP::kernelOS(version)==XELP::OS::Tahoe);
-			const bool completionCacheRequested=tahoeTrialScope && !(tglTahoeDisabledTrials&1);
+			// Isolated 9A68 experiment: preserve the default-disabled policy unless explicitly requested.
+			const bool completionCacheRequested=tahoeTrialScope && xeProfile.identity==0x9A688086 &&
+				!xeProfile.overridden() && checkKernelArgument("-wex-tgl-completion-cache");
 			const bool contextCacheRequested=tahoeTrialScope && !(tglTahoeDisabledTrials&2);
-			IORegistryEntry::getRegistryRoot()->setProperty("TGLTahoeDisabledTrials",tglTahoeDisabledTrials,32);
+			IORegistryEntry::getRegistryRoot()->setProperty("TGLTahoeDisabledTrials",tglTahoeDisabledTrials & ~(completionCacheRequested ? 1U : 0U),32);
 			// Preserve native submission; use its one-shot force-restore flag only
 			// for a witnessed equal-tail resubmission of the active first item.
 			const uint8_t sameTailFlag[] {0x41,0x80,0xBD,0xC9,0,0,0,0,0x74,0x10,0x41,0xC6,0x85,0xC9,0,0,0,0,0x89,0xC8,0x83,0xC8,0x04,0x89,0x45,0xC0};
