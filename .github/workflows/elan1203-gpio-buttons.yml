@@ -1,0 +1,91 @@
+name: ELAN1203 GPIO external button test build
+on:
+  push:
+    branches: [tgl-h-elan1203-gpio-buttons]
+    paths: ['.github/workflows/elan1203-gpio-buttons.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - name: Checkout pinned VoodooI2C source
+        uses: actions/checkout@v4
+        with:
+          repository: VoodooI2C/VoodooI2C
+          ref: 3e30404d201626a322660dd13e6902805035ea2c
+          submodules: recursive
+          fetch-depth: 0
+          path: source
+          persist-credentials: false
+      - name: Update only HID submodule
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          HID="VoodooI2C Satellites/VoodooI2CHID"
+          test "$(git rev-parse HEAD)" = "3e30404d201626a322660dd13e6902805035ea2c"
+          test "$(git -C "$HID" rev-parse HEAD)" = "27277936bc16c215ae7f9b31e76e3231778d04bd"
+          git -C "$HID" fetch origin 476c90ac42759beeec241bf5069ccd03c1dee39b
+          git -C "$HID" checkout --detach 476c90ac42759beeec241bf5069ccd03c1dee39b
+          test "$(git -C "$HID" rev-parse HEAD)" = "476c90ac42759beeec241bf5069ccd03c1dee39b"
+          test "$(git diff --name-only)" = "$HID"
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          git diff --submodule=short | tee "$GITHUB_WORKSPACE/output/source-diff.txt"
+          { git rev-parse HEAD; git submodule status --recursive; } | tee "$GITHUB_WORKSPACE/output/source-commits.txt"
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/MacKernelSDK
+          ref: 3f750085caa17ec3a7880f11c11bf4f48cd6a164
+          path: source/MacKernelSDK
+          persist-credentials: false
+      - name: Upstream CI bootstrap
+        working-directory: source
+        shell: bash
+        run: |
+          set -e
+          src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/ocbuild/020b14fa68a9825642e0c0fb643c2963bd679ae3/ci-bootstrap.sh) && eval "$src" || exit 1
+          src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/VoodooInput/d897813718c2ef9ad143b6a86240fe52dcb1693e/VoodooInput/Scripts/bootstrap.sh) && eval "$src" && mv VoodooInput Dependencies
+      - name: Build Release
+        working-directory: source
+        run: xcodebuild -workspace VoodooI2C.xcworkspace -scheme VoodooI2C -derivedDataPath build -jobs 1 -configuration Release ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO
+      - name: Verify release products
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE/source/build/Build/Products/Release"
+          OUT="$GITHUB_WORKSPACE/output"
+          STAGE="$RUNNER_TEMP/release-kexts"
+          mkdir -p "$STAGE"
+          if [ ! -d "$ROOT/VoodooI2C.kext" ] || [ ! -d "$ROOT/VoodooI2CHID.kext" ]; then
+            find "$ROOT" -maxdepth 2 -type f -name '*.zip' -print
+            while IFS= read -r z; do
+              case "$z" in *dSYM*) continue;; esac
+              unzip -oq "$z" -d "$STAGE"
+            done < <(find "$ROOT" -maxdepth 2 -type f -name '*.zip')
+          else
+            for k in VoodooI2C.kext VoodooI2CHID.kext; do
+              ditto "$ROOT/$k" "$STAGE/$k"
+            done
+          fi
+          for k in VoodooI2C VoodooI2CHID; do
+            test -f "$STAGE/$k.kext/Contents/MacOS/$k"
+            plutil -lint "$STAGE/$k.kext/Contents/Info.plist"
+            lipo -verify_arch x86_64 "$STAGE/$k.kext/Contents/MacOS/$k"
+            dwarfdump --uuid "$STAGE/$k.kext/Contents/MacOS/$k"
+          done | tee "$OUT/validation.txt"
+          for k in VoodooGPIO VoodooI2CServices VoodooInput; do
+            test -d "$STAGE/VoodooI2C.kext/Contents/PlugIns/$k.kext"
+          done
+          /usr/libexec/PlistBuddy -c 'Print :IOKitPersonalities:VoodooGPIOTigerLakeH' "$STAGE/VoodooI2C.kext/Contents/PlugIns/VoodooGPIO.kext/Contents/Info.plist" | tee -a "$OUT/validation.txt"
+          cd "$STAGE"
+          /usr/bin/zip -qry "$OUT/release.zip" VoodooI2C.kext VoodooI2CHID.kext
+          cd "$OUT"
+          shasum -a 256 release.zip | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ELAN1203-GPIO-Buttons-RELEASE
+          path: output/
+          if-no-files-found: error
