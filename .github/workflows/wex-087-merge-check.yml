@@ -1,0 +1,51 @@
+name: WEX 0.8.7 custom merge check
+on:
+  push:
+    branches: [tgl-h-9a68-wex-0.8.7]
+    paths: ['.github/workflows/wex-087-merge-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  merge-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare and test merge (no push)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wex-merge"
+          REPORT="$RUNNER_TEMP/wex-merge"
+          CUSTOM=cce8f4551ed7784f610de58906008842db73c31e
+          UPSTREAM=9092eb48c4865df1136d5f472339ae5c8c735e5c
+          git fetch --no-tags https://github.com/b00t0x/WhateverXe.git refs/tags/0.8.7
+          test "$(git rev-parse FETCH_HEAD^{commit})" = "$UPSTREAM"
+          git cat-file -e "$CUSTOM^{commit}"
+          git switch --detach "$UPSTREAM"
+          git config user.name "WEX merge check"
+          git config user.email "wex-check@users.noreply.github.com"
+          git merge-base "$UPSTREAM" "$CUSTOM" | tee "$REPORT/merge-base.txt"
+          RESULT=0
+          git merge --no-commit --no-ff "$CUSTOM" > "$REPORT/merge.log" 2>&1 || RESULT=$?
+          cat "$REPORT/merge.log"
+          git status --short | tee "$REPORT/status.txt"
+          git diff --name-only --diff-filter=U | tee "$REPORT/conflicts.txt"
+          git diff --cc > "$REPORT/conflicts.diff"
+          git diff --cached --stat > "$REPORT/staged-stat.txt"
+          echo "Merge exit status: $RESULT"
+          if [ "$RESULT" -ne 0 ]; then
+            echo "Merge requires review; no build or push performed."
+            exit "$RESULT"
+          fi
+          echo "Merge clean; source review required before build."
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wex-087-merge-report
+          path: ${{ runner.temp }}/wex-merge/
+          if-no-files-found: warn
