@@ -49,7 +49,26 @@ jobs:
         shell: bash
         run: |
           set -e
-          src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/ocbuild/020b14fa68a9825642e0c0fb643c2963bd679ae3/ci-bootstrap.sh) && eval "$src" || exit 1
+          # ocbuild hardcodes Xcode 26.6.0, which is absent on this Intel image.
+          unset DEVELOPER_DIR
+          SELECTED="$(xcode-select -p 2>/dev/null || true)"
+          if [ ! -x "$SELECTED/usr/bin/xcodebuild" ]; then
+            SELECTED=""
+            for APP in /Applications/Xcode.app /Applications/Xcode_*.app; do
+              if [ -x "$APP/Contents/Developer/usr/bin/xcodebuild" ]; then
+                SELECTED="$APP/Contents/Developer"
+                break
+              fi
+            done
+          fi
+          test -n "$SELECTED"
+          test -x "$SELECTED/usr/bin/xcodebuild"
+          export DEVELOPER_DIR="$SELECTED"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          echo "Selected Xcode: $DEVELOPER_DIR"
+          xcodebuild -version
+          xcrun --find clang
+          xcrun --sdk macosx --show-sdk-path
           src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/VoodooInput/d897813718c2ef9ad143b6a86240fe52dcb1693e/VoodooInput/Scripts/bootstrap.sh) && eval "$src" && mv VoodooInput Dependencies
       - name: Build Release
         working-directory: source
