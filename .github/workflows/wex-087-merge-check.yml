@@ -1,4 +1,4 @@
-name: WEX 0.8.7 custom merge check
+name: WEX 0.8.7 custom merge and build
 on:
   push:
     branches: [tgl-h-9a68-wex-0.8.7]
@@ -7,45 +7,123 @@ on:
 permissions:
   contents: read
 jobs:
-  merge-check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Compare and test merge (no push)
+      - name: Merge pinned source and resolve only known fixture conflict
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/wex-merge"
           REPORT="$RUNNER_TEMP/wex-merge"
+          mkdir -p "$REPORT"
           CUSTOM=cce8f4551ed7784f610de58906008842db73c31e
           UPSTREAM=9092eb48c4865df1136d5f472339ae5c8c735e5c
+          BASE=30f6604585988a80a6cc5e469f17c8b4da1a27d2
+          FIXTURE=tests/fixtures/boot_argument_names.json
           git fetch --no-tags https://github.com/b00t0x/WhateverXe.git refs/tags/0.8.7
           test "$(git rev-parse FETCH_HEAD^{commit})" = "$UPSTREAM"
-          git cat-file -e "$CUSTOM^{commit}"
+          test "$(git merge-base "$UPSTREAM" "$CUSTOM")" = "$BASE"
           git switch --detach "$UPSTREAM"
-          git config user.name "WEX merge check"
+          git config user.name "WEX experimental build"
           git config user.email "wex-check@users.noreply.github.com"
-          git merge-base "$UPSTREAM" "$CUSTOM" | tee "$REPORT/merge-base.txt"
           RESULT=0
           git merge --no-commit --no-ff "$CUSTOM" > "$REPORT/merge.log" 2>&1 || RESULT=$?
           cat "$REPORT/merge.log"
-          git status --short | tee "$REPORT/status.txt"
           git diff --name-only --diff-filter=U | tee "$REPORT/conflicts.txt"
-          git diff --cc > "$REPORT/conflicts.diff"
-          git diff --cached --stat > "$REPORT/staged-stat.txt"
-          echo "Merge exit status: $RESULT"
           if [ "$RESULT" -ne 0 ]; then
-            echo "Merge requires review; no build or push performed."
-            exit "$RESULT"
+            test "$(cat "$REPORT/conflicts.txt")" = "$FIXTURE"
+            python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          p = "tests/fixtures/boot_argument_names.json"
+          def read(stage):
+              return json.loads(subprocess.check_output(["git","show",f":{stage}:{p}"]))
+          base, upstream, custom = (read(i) for i in (1,2,3))
+          # Both sides only added independent entries; fail closed on other edits.
+          assert all(upstream.get(k)==v and custom.get(k)==v for k,v in base.items())
+          assert all(upstream[k]==custom[k] for k in upstream.keys() & custom.keys())
+          merged = {**upstream, **custom}
+          assert "-wex-no-edp" in merged
+          Path(p).write_text(json.dumps(merged,indent=2)+"\n")
+          print("Fixture merged:", len(merged), "entries")
+          PY
+            git add "$FIXTURE"
           fi
-          echo "Merge clean; source review required before build."
+          test -z "$(git diff --name-only --diff-filter=U)"
+          git diff --cached --check
+          git diff --cached --stat | tee "$REPORT/staged-stat.txt"
+          git diff --cached --binary > "$REPORT/custom-on-upstream.patch"
+          git write-tree | tee "$REPORT/merged-tree.txt"
+          printf '%s\n' "$UPSTREAM" "$CUSTOM" > "$REPORT/source-commits.txt"
+          for flag in skip-gputicks edp-fix-training vbt-panel-fallback tgl-sink-rate ws-yuv tgl-completion-cache no-edp; do
+            git grep -n -e "wex-$flag" -- WhateverXe | tee -a "$REPORT/source-flags.txt"
+          done
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/MacKernelSDK
+          ref: 05094e5e88cec7caedbfb35e8449ed0db94bf95b
+          path: MacKernelSDK
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/Lilu
+          ref: 1.7.2
+          path: build/dependencies/Lilu
+          persist-credentials: false
+      - name: Prepare Lilu development files
+        shell: bash
+        run: |
+          mkdir -p Lilu.kext/Contents/Resources
+          ln -s "$GITHUB_WORKSPACE/build/dependencies/Lilu/Lilu/Headers" Lilu.kext/Contents/Resources/Headers
+          ln -s "$GITHUB_WORKSPACE/build/dependencies/Lilu/Lilu/Library" Lilu.kext/Contents/Resources/Library
+      - name: CPU tests
+        run: python3 tools/test.py
+      - name: Build DEBUG
+        run: python3 tools/build.py --output build/DEBUG
+      - name: Build RELEASE
+        run: python3 tools/build.py --release --output build/RELEASE
+      - name: Package and verify custom binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/package.py --build build/DEBUG --configuration DEBUG
+          python3 tools/package.py --build build/RELEASE --configuration RELEASE
+          python3 - <<'PY'
+          import zipfile, plistlib
+          from pathlib import Path
+          for config in ("DEBUG","RELEASE"):
+              p=Path(f"build/dist/WhateverXe-0.8.7-{config}.zip")
+              with zipfile.ZipFile(p) as z:
+                  b=z.read("WhateverXe.kext/Contents/MacOS/WhateverXe")
+                  info=plistlib.loads(z.read("WhateverXe.kext/Contents/Info.plist"))
+                  assert info["CFBundleVersion"]=="0.8.7"
+                  for flag in ("skip-gputicks","edp-fix-training","vbt-panel-fallback","tgl-sink-rate","ws-yuv","tgl-completion-cache","no-edp"):
+                      assert ("wex-"+flag).encode() in b, (config,flag)
+                      print(config,flag,"present")
+              p.rename(p.with_name(f"WhateverXe-0.8.7-TGL-H-9A68-EXPERIMENTAL-{config}.zip"))
+          PY
+          cd build/dist
+          shasum -a 256 *.zip > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: WEX-087-TGL-H-EXPERIMENTAL
+          path: build/dist/*
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: wex-087-merge-report
-          path: ${{ runner.temp }}/wex-merge/
+          path: |
+            ${{ runner.temp }}/wex-merge/
+            build/tests/**/test.log
+            build/tests/**/results.json
+            build/DEBUG/build-manifest.json
+            build/RELEASE/build-manifest.json
           if-no-files-found: warn
