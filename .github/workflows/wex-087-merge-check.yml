@@ -55,6 +55,26 @@ jobs:
             git add "$FIXTURE"
           fi
           test -z "$(git diff --name-only --diff-filter=U)"
+          # Move only reviewed immutable byte signatures off the kernel stack.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("WhateverXe/kern_xe.cpp")
+          source = p.read_text()
+          start = source.index("bool XE::processTGLAccelerator(")
+          end = source.index("\n}", start)
+          body = source[start:end]
+          names = ("cpsAllocHead", "cpsCPUHead", "cpsGPUHead", "cpsPointer",
+                   "cpsRelease", "dmaWrites", "wakeHead", "loadBlock")
+          for name in names:
+              pattern = r"(?m)^([ \t]*)const uint8_t " + name + r"(\[\]\s*\{[0-9a-fA-FxX,\s]+\};)"
+              body, count = re.subn(pattern, r"\1static const uint8_t " + name + r"\2", body)
+              assert count == 1, (name, count)
+              print("Immutable signature moved to static storage:", name)
+          p.write_text(source[:start] + body + source[end:])
+          PY
+          git add WhateverXe/kern_xe.cpp
+          git diff --exit-code "$UPSTREAM" -- tools/check_boot_stack.py
           git diff --cached --check
           git diff --cached --stat | tee "$REPORT/staged-stat.txt"
           git diff --cached --binary > "$REPORT/custom-on-upstream.patch"
@@ -126,4 +146,8 @@ jobs:
             build/tests/**/results.json
             build/DEBUG/build-manifest.json
             build/RELEASE/build-manifest.json
+            build/DEBUG/WhateverXe/*.su
+            build/RELEASE/WhateverXe/*.su
+            build/DEBUG/boot-stack.json
+            build/RELEASE/boot-stack.json
           if-no-files-found: warn
