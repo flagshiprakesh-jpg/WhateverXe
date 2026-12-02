@@ -95,7 +95,8 @@ jobs:
           for k in VoodooI2C VoodooI2CHID; do
             test -f "$STAGE/$k.kext/Contents/MacOS/$k"
             plutil -lint "$STAGE/$k.kext/Contents/Info.plist"
-            lipo -verify_arch x86_64 "$STAGE/$k.kext/Contents/MacOS/$k"
+            lipo "$STAGE/$k.kext/Contents/MacOS/$k" -verify_arch x86_64
+            lipo -archs "$STAGE/$k.kext/Contents/MacOS/$k"
             dwarfdump --uuid "$STAGE/$k.kext/Contents/MacOS/$k"
           done | tee "$OUT/validation.txt"
           for k in VoodooGPIO VoodooI2CServices VoodooInput; do
