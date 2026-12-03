@@ -1,0 +1,187 @@
+name: WEX 0.8.7 TGL-H Sleep V2 compatibility build
+on:
+  push:
+    branches: [tgl-h-9a68-sleep-v2]
+    paths: ['.github/workflows/wex-087-sleep-v2.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge pinned source and resolve only known fixture conflict
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$RUNNER_TEMP/wex-merge"
+          mkdir -p "$REPORT"
+          CUSTOM=cce8f4551ed7784f610de58906008842db73c31e
+          UPSTREAM=9092eb48c4865df1136d5f472339ae5c8c735e5c
+          BASE=30f6604585988a80a6cc5e469f17c8b4da1a27d2
+          FIXTURE=tests/fixtures/boot_argument_names.json
+          git fetch --no-tags https://github.com/b00t0x/WhateverXe.git refs/tags/0.8.7
+          test "$(git rev-parse FETCH_HEAD^{commit})" = "$UPSTREAM"
+          test "$(git merge-base "$UPSTREAM" "$CUSTOM")" = "$BASE"
+          git switch --detach "$UPSTREAM"
+          git config user.name "WEX experimental build"
+          git config user.email "wex-check@users.noreply.github.com"
+          RESULT=0
+          git merge --no-commit --no-ff "$CUSTOM" > "$REPORT/merge.log" 2>&1 || RESULT=$?
+          cat "$REPORT/merge.log"
+          git diff --name-only --diff-filter=U | tee "$REPORT/conflicts.txt"
+          if [ "$RESULT" -ne 0 ]; then
+            test "$(cat "$REPORT/conflicts.txt")" = "$FIXTURE"
+            python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          p = "tests/fixtures/boot_argument_names.json"
+          def read(stage):
+              return json.loads(subprocess.check_output(["git","show",f":{stage}:{p}"]))
+          base, upstream, custom = (read(i) for i in (1,2,3))
+          # Both sides only added independent entries; fail closed on other edits.
+          assert all(upstream.get(k)==v and custom.get(k)==v for k,v in base.items())
+          assert all(upstream[k]==custom[k] for k in upstream.keys() & custom.keys())
+          merged = {**upstream, **custom}
+          assert "-wex-no-edp" in merged
+          Path(p).write_text(json.dumps(merged,indent=2)+"\n")
+          print("Fixture merged:", len(merged), "entries")
+          PY
+            git add "$FIXTURE"
+          fi
+          test -z "$(git diff --name-only --diff-filter=U)"
+          # Move only reviewed immutable byte signatures off the kernel stack.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("WhateverXe/kern_xe.cpp")
+          source = p.read_text()
+          start = source.index("bool XE::processTGLAccelerator(")
+          end = source.index("\n}", start)
+          body = source[start:end]
+          names = ("cpsAllocHead", "cpsCPUHead", "cpsGPUHead", "cpsPointer",
+                   "cpsRelease", "dmaWrites", "wakeHead", "loadBlock")
+          for name in names:
+              pattern = r"(?m)^([ \t]*)const uint8_t " + name + r"(\[\]\s*\{[0-9a-fA-FxX,\s]+\};)"
+              body, count = re.subn(pattern, r"\1static const uint8_t " + name + r"\2", body)
+              assert count == 1, (name, count)
+              print("Immutable signature moved to static storage:", name)
+          p.write_text(source[:start] + body + source[end:])
+          PY
+          git add WhateverXe/kern_xe.cpp
+          git diff --exit-code "$UPSTREAM" -- tools/check_boot_stack.py
+          git diff --cached --check
+          git diff --cached --stat | tee "$REPORT/staged-stat.txt"
+          git diff --cached --binary > "$REPORT/custom-on-upstream.patch"
+          git write-tree | tee "$REPORT/merged-tree.txt"
+          git commit -m "Reconstruct verified TGL-H 0.8.7 custom source"
+          DONOR=fe915e2917166601d74d46f2d9de731cc31edbac
+          git fetch --no-tags https://github.com/labrouss/WhateverXe.git refs/heads/tgl-s0-csb-0.8.7
+          test "$(git rev-parse FETCH_HEAD^{commit})" = "$DONOR"
+          test "$(git merge-base HEAD "$DONOR")" = "$UPSTREAM"
+          git merge --no-commit --no-ff "$DONOR" > "$REPORT/sleep-merge.log" 2>&1 || true
+          cat "$REPORT/sleep-merge.log"
+          git diff --name-only --diff-filter=U | tee "$REPORT/sleep-conflicts.txt"
+          git diff --cc > "$REPORT/sleep-conflict.patch"
+          if [ -s "$REPORT/sleep-conflicts.txt" ]; then
+            test "$(cat "$REPORT/sleep-conflicts.txt")" = "$FIXTURE"
+            python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          p = "tests/fixtures/boot_argument_names.json"
+          def read(stage):
+              return json.loads(subprocess.check_output(["git","show",f":{stage}:{p}"]))
+          base, custom, donor = (read(i) for i in (1,2,3))
+          assert all(custom.get(k)==v and donor.get(k)==v for k,v in base.items())
+          assert all(custom[k]==donor[k] for k in custom.keys() & donor.keys())
+          Path(p).write_text(json.dumps({**custom, **donor},indent=2)+"\n")
+          PY
+            git add "$FIXTURE"
+          fi
+          test -z "$(git diff --name-only --diff-filter=U)"
+          test "$(git rev-parse MERGE_HEAD)" = "$DONOR"
+          git diff --cached --check
+          git diff --cached --stat | tee "$REPORT/sleep-staged-stat.txt"
+          git diff --cached --binary > "$REPORT/sleep-on-custom.patch"
+          git write-tree | tee "$REPORT/sleep-merged-tree.txt"
+          echo "$DONOR" > "$REPORT/sleep-donor.txt"
+          git grep -n -e TGLS0SleepHookRouted -- WhateverXe
+          git grep -n -e wrapTGLCSBWake -- WhateverXe
+          printf '%s\n' "$UPSTREAM" "$CUSTOM" > "$REPORT/source-commits.txt"
+          for flag in skip-gputicks edp-fix-training vbt-panel-fallback tgl-sink-rate ws-yuv tgl-completion-cache no-edp tgl-s0-csb-resync; do
+            git grep -n -e "wex-$flag" -- WhateverXe | tee -a "$REPORT/source-flags.txt"
+          done
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/MacKernelSDK
+          ref: 05094e5e88cec7caedbfb35e8449ed0db94bf95b
+          path: MacKernelSDK
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/Lilu
+          ref: 1.7.2
+          path: build/dependencies/Lilu
+          persist-credentials: false
+      - name: Prepare Lilu development files
+        shell: bash
+        run: |
+          mkdir -p Lilu.kext/Contents/Resources
+          ln -s "$GITHUB_WORKSPACE/build/dependencies/Lilu/Lilu/Headers" Lilu.kext/Contents/Resources/Headers
+          ln -s "$GITHUB_WORKSPACE/build/dependencies/Lilu/Lilu/Library" Lilu.kext/Contents/Resources/Library
+      - name: CPU tests
+        run: python3 tools/test.py
+      - name: Build DEBUG
+        run: python3 tools/build.py --output build/DEBUG
+      - name: Build RELEASE
+        run: python3 tools/build.py --release --output build/RELEASE
+      - name: Package and verify custom binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/package.py --build build/DEBUG --configuration DEBUG
+          python3 tools/package.py --build build/RELEASE --configuration RELEASE
+          python3 - <<'PY'
+          import zipfile, plistlib
+          from pathlib import Path
+          for config in ("DEBUG","RELEASE"):
+              p=Path(f"build/dist/WhateverXe-0.8.7-{config}.zip")
+              with zipfile.ZipFile(p) as z:
+                  b=z.read("WhateverXe.kext/Contents/MacOS/WhateverXe")
+                  info=plistlib.loads(z.read("WhateverXe.kext/Contents/Info.plist"))
+                  assert info["CFBundleVersion"]=="0.8.7"
+                  for flag in ("skip-gputicks","edp-fix-training","vbt-panel-fallback","tgl-sink-rate","ws-yuv","tgl-completion-cache","no-edp","tgl-s0-csb-resync"):
+                      assert ("wex-"+flag).encode() in b, (config,flag)
+                      print(config,flag,"present")
+                  assert b"TGLS0SleepHookRouted" in b
+              p.rename(p.with_name(f"WhateverXe-0.8.7-TGL-H-9A68-SLEEP-V2-{config}.zip"))
+          PY
+          cd build/dist
+          shasum -a 256 *.zip > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: WEX-087-TGL-H-SLEEP-V2
+          path: build/dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wex-087-sleep-v2-report
+          path: |
+            ${{ runner.temp }}/wex-merge/
+            build/tests/**/test.log
+            build/tests/**/results.json
+            build/DEBUG/build-manifest.json
+            build/RELEASE/build-manifest.json
+            build/DEBUG/WhateverXe/*.su
+            build/RELEASE/WhateverXe/*.su
+            build/DEBUG/boot-stack.json
+            build/RELEASE/boot-stack.json
+          if-no-files-found: warn
