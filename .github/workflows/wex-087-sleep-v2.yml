@@ -89,9 +89,10 @@ jobs:
           git diff --name-only --diff-filter=U | tee "$REPORT/sleep-conflicts.txt"
           git diff --cc > "$REPORT/sleep-conflict.patch"
           if [ -s "$REPORT/sleep-conflicts.txt" ]; then
-            test "$(cat "$REPORT/sleep-conflicts.txt")" = "$FIXTURE"
+            printf '%s\n' WhateverXe/kern_xe.cpp "$FIXTURE" > "$REPORT/expected-sleep-conflicts.txt"
+            cmp "$REPORT/expected-sleep-conflicts.txt" "$REPORT/sleep-conflicts.txt"
             python3 - <<'PY'
-          import json, subprocess
+          import json, subprocess, re
           from pathlib import Path
           p = "tests/fixtures/boot_argument_names.json"
           def read(stage):
@@ -100,8 +101,34 @@ jobs:
           assert all(custom.get(k)==v and donor.get(k)==v for k,v in base.items())
           assert all(custom[k]==donor[k] for k in custom.keys() & donor.keys())
           Path(p).write_text(json.dumps({**custom, **donor},indent=2)+"\n")
+          # Reviewed conflict from run 47054231312:
+          # qualify native S0 IRQ entry BEFORE routeMultiple rewrites it,
+          # then preserve the complete opt-in throttle guard from our build.
+          p = Path("WhateverXe/kern_xe.cpp")
+          source = p.read_text()
+          pattern = r"(?ms)^<<<<<<< HEAD\n(.*?)^=======\n(.*?)^>>>>>>> fe915e2917166601d74d46f2d9de731cc31edbac\n"
+          matches = list(re.finditer(pattern, source))
+          assert len(matches)==1, len(matches)
+          m = matches[0]
+          ours, theirs = m.group(1), m.group(2)
+          route = "if (hostOK) hostOK=patcher.routeMultiple(index,host,arrsize(host),address,size);"
+          assert ours.count(route)==1 and theirs.count(route)==1
+          assert ours.splitlines()[0].strip()==route
+          assert "-wex-tgl-throttle-guard" in ours and "TGLThrottleGuardRouted" in ours
+          assert [line.strip() for line in theirs.splitlines()] == [
+              "// Check the optional S0 ABI before the host route rewrites the IRQ entry.",
+              "const bool s0IRQEntryQualified=hostOK && tglS0IRQEntryMatches(address,size);",
+              route,
+          ]
+          assert "s0IRQEntryQualified" not in ours
+          # The donor's pre-route qualification plus our existing route and guard.
+          merged = "".join(theirs.splitlines(keepends=True)[:2]) + ours
+          source = source[:m.start()] + merged + source[m.end():]
+          assert not re.search(r"(?m)^(<<<<<<< |=======\s*$|>>>>>>> )",source)
+          p.write_text(source)
+          print("Resolved one reviewed IRQ qualification/throttle guard conflict")
           PY
-            git add "$FIXTURE"
+            git add "$FIXTURE" WhateverXe/kern_xe.cpp
           fi
           test -z "$(git diff --name-only --diff-filter=U)"
           test "$(git rev-parse MERGE_HEAD)" = "$DONOR"
